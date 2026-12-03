@@ -1,23 +1,18 @@
-#!/usr/bin/env python3
 """tools/index.py — content/**/*.md → SQLite (solo en build) → JSON estático.
 
 Filosofía Unix: hace UNA cosa. Lee Markdown, rellena build/site.db y la
-consulta con SQL para exportar dos ficheros:
+consulta con SQL para exportar tres ficheros:
 
   static/search.json  → lo consume static/search.js en el navegador
   data/tags.json      → lo consume Hugo en layouts/index.html
+  data/words.json     → lo consume Hugo en layouts/partials/footer.html
 
 La base de datos NO se despliega: public/ contiene solo ficheros estáticos.
 
-Solo biblioteca estándar (sqlite3, json, re, pathlib). Estilo funcional:
+Solo biblioteca estándar (sqlite3, json, re, pathlib, argparse). Estilo funcional:
 funciones puras para parsear; los efectos (disco, SQL) quedan al final.
-
-Límites (a propósito, KISS): front matter YAML con pares `clave: valor` y
-listas en línea `tags: [a, b]`. Nada de TOML (+++) ni listas multilínea.
-
-Docs: https://docs.python.org/3/library/sqlite3.html
-      https://www.sqlite.org/json1.html
 """
+import argparse
 import json
 import re
 import sqlite3
@@ -29,6 +24,7 @@ CONTENT = Path("content")
 DB = Path("build/site.db")
 OUT_SEARCH = Path("static/search.json")
 OUT_TAGS = Path("data/tags.json")
+OUT_WORDS = Path("data/words.json")
 
 SCHEMA = """
 CREATE TABLE posts (
@@ -43,9 +39,12 @@ CREATE TABLE tags (
   tag TEXT NOT NULL,
   PRIMARY KEY (url, tag)
 );
+CREATE TABLE words (
+  url TEXT PRIMARY KEY REFERENCES posts(url),
+  n   INTEGER NOT NULL
+);
 """
 
-# SQL produce directamente el JSON (extensión json1 de SQLite).
 Q_SEARCH = """
 SELECT json_group_array(json_object(
   'url', url, 'title', title, 'date', date, 'summary', summary,
@@ -58,12 +57,15 @@ FROM (
 )
 """
 
-# Agregación: cuántas páginas hay por etiqueta.
 Q_TAGS = """
 SELECT json_group_array(json_object('tag', tag, 'total', total))
 FROM (
   SELECT tag, COUNT(*) AS total FROM tags GROUP BY tag ORDER BY total DESC, tag
 )
+"""
+
+Q_WORDS = """
+SELECT json_object('total', COALESCE(SUM(n), 0)) FROM words
 """
 
 # --- funciones puras ---------------------------------------------------------
@@ -80,7 +82,7 @@ def parse_scalar(raw):
         return [parse_scalar(x) for x in v[1:-1].split(",") if x.strip()]
     if v in ("true", "false"):
         return v == "true"
-    return re.sub(r"^(['\"])(.*)\1$", r"\2", v)  # quita comillas simétricas
+    return re.sub(r"^(['\"])(.*)\1$", r"\2", v)
 
 
 def parse_meta(block):
@@ -89,20 +91,23 @@ def parse_meta(block):
     return {k.strip(): parse_scalar(v) for k, v in pairs}
 
 
-# (patrón, reemplazo) aplicados en orden: Markdown → texto plano
 CLEANERS = [
-    (r"```.*?```", " "),                              # bloques de código
-    (r"`([^`]*)`", r"\1"),                            # código en línea
-    (r"!?\[([^\]]*)\]\([^)]*\)", r"\1"),              # enlaces/imágenes → texto
-    (r"^[ \t]{0,3}(?:#{1,6}|>|[-*+]|\d+\.)[ \t]+", ""),  # marcas de bloque
-    (r"\*{1,3}", ""),                                 # énfasis
-    (r"\s+", " "),                                    # espacios
+    (r"```.*?```", " "),
+    (r"`([^`]*)`", r"\1"),
+    (r"!?\[([^\]]*)\]\([^)]*\)", r"\1"),
+    (r"^[ \t]{0,3}(?:#{1,6}|>|[-*+]|\d+\.)[ \t]+", ""),
+    (r"\*{1,3}", ""),
+    (r"\s+", " "),
 ]
 
 
 def plain(markdown):
     step = lambda s, pr: re.sub(pr[0], pr[1], s, flags=re.S | re.M)
     return reduce(step, CLEANERS, markdown).strip()
+
+
+def word_count(text):
+    return len(re.findall(r"\w+", text))
 
 
 def shorten(text, n=160):
@@ -129,12 +134,14 @@ def read_page(path):
         "tags": tags if isinstance(tags, list) else [tags],
         "draft": meta.get("draft", False) is True,
         "text": text,
+        "words": word_count(text),
     }
 
 
-def read_all():
+def read_all(include_drafts=False):
     files = (p for p in sorted(CONTENT.rglob("*.md")) if p.name != "_index.md")
-    return [page for page in map(read_page, files) if not page["draft"]]
+    return [page for page in map(read_page, files)
+            if include_drafts or not page["draft"]]
 
 
 # --- efectos: disco y SQL ----------------------------------------------------
@@ -150,6 +157,9 @@ def build_db(pages):
     con.executemany(
         "INSERT OR IGNORE INTO tags(url, tag) VALUES (?, ?)",
         [(p["url"], t) for p in pages for t in p["tags"]])
+    con.executemany(
+        "INSERT INTO words(url, n) VALUES (?, ?)",
+        [(p["url"], p["words"]) for p in pages])
     con.commit()
     return con
 
@@ -160,14 +170,20 @@ def export(con, query, out):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Indexa contenido Markdown en SQLite.")
+    parser.add_argument("--drafts", action="store_true",
+                        help="Incluye borradores (draft: true) en el índice")
+    args = parser.parse_args()
+
     if not CONTENT.is_dir():
         sys.exit("index.py: ejecútalo desde la raíz del repo (make index)")
-    pages = read_all()
+    pages = read_all(include_drafts=args.drafts)
     con = build_db(pages)
     export(con, Q_SEARCH, OUT_SEARCH)
     export(con, Q_TAGS, OUT_TAGS)
+    export(con, Q_WORDS, OUT_WORDS)
     con.close()
-    print(f"index: {len(pages)} páginas → {OUT_SEARCH}, {OUT_TAGS}")
+    print(f"index: {len(pages)} páginas → {OUT_SEARCH}, {OUT_TAGS}, {OUT_WORDS}")
 
 
 if __name__ == "__main__":
