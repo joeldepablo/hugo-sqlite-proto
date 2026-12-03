@@ -1,33 +1,32 @@
 // static/search.js — búsqueda en el navegador. Vainilla ES6+, sin dependencias.
 // Estilo funcional: funciones puras arriba; el DOM (efectos) solo al final.
-//
-// MDN:
-//   fetch                 https://developer.mozilla.org/es/docs/Web/API/Fetch_API
-//   Array.filter / every  https://developer.mozilla.org/es/docs/Web/JavaScript/Reference/Global_Objects/Array/filter
-//   String.normalize      https://developer.mozilla.org/es/docs/Web/JavaScript/Reference/Global_Objects/String/normalize
-//   Element.replaceChildren https://developer.mozilla.org/es/docs/Web/API/Element/replaceChildren
-//   Escapes Unicode \p{M} https://developer.mozilla.org/es/docs/Web/JavaScript/Reference/Regular_expressions/Unicode_character_class_escape
 
 // --- puras ------------------------------------------------------------------
 
-// "Árbol" → "arbol": minúsculas y sin acentos
 const normalize = s => s.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
 
 const terms = query => normalize(query).split(/\s+/).filter(Boolean);
 
 const haystack = post => normalize(`${post.title} ${post.tags.join(" ")} ${post.text}`);
 
-// Un post coincide si contiene TODOS los términos
-const matches = ts => post => ts.every(t => haystack(post).includes(t));
+const score = ts => post => {
+  const text = haystack(post);
+  if (!ts.every(t => text.includes(t))) return 0;
+  return ts.reduce((acc, t) => acc + text.split(t).length - 1, 0);
+};
 
 const search = (posts, query) => {
   const ts = terms(query);
-  return ts.length ? posts.filter(matches(ts)) : [];
+  if (!ts.length) return [];
+  return posts
+    .map(post => ({ post, hits: score(ts)(post) }))
+    .filter(({ hits }) => hits > 0)
+    .sort((a, b) => b.hits - a.hits)
+    .map(({ post }) => post);
 };
 
 // --- efectos (DOM) ----------------------------------------------------------
 
-// textContent, nunca innerHTML: el contenido se trata como texto, no como HTML
 const toItem = base => post => {
   const a = document.createElement("a");
   a.href = base.replace(/\/$/, "") + post.url;
