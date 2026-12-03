@@ -25,9 +25,7 @@ clean:   ## Borra todo lo generado (public/, resources/, build/, JSON)
 rm -rf public resources build static/search.json data/tags.json data/words.json .hugo_build.lock
 
 check-invites:   ## [profesor] Lista invitaciones de colaborador pendientes (gh auth login)
-@gh api user/repository_invitations --jq '.[] | "\(.id)\t\(.repository.full_name)\tinvited_by=\(.invited_by.login)\t\(.created_at)"' \
-| { grep . || echo "Sin invitaciones pendientes."; }
+@gh api user/repository_invitations --jq '.[] | "\(.id)\t\(.repository.full_name)\tinvited_by=\(.invited_by.login)\t\(.created_at)"' | { grep . || echo "Sin invitaciones pendientes."; }
 
 help:   ## Muestra esta ayuda
-@grep -E '^[a-zA-Z_-]+:.*## .*$$' $(MAKEFILE_LIST) | sort | \
-awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
+@grep -E '^[a-zA-Z_-]+:.*## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
